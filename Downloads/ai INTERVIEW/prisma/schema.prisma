@@ -1,0 +1,628 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SessionStatus {
+  IDLE
+  PREPARING
+  RECORDING
+  PAUSED
+  ENDED
+  FAILED
+}
+
+enum DocumentSourceType {
+  USER_UPLOAD
+  AURAMEET_RAG
+  GENERATED
+  EXTERNAL_NOTE
+}
+
+enum RetrievalSourceType {
+  TRANSCRIPT
+  DOCUMENT
+  RAG_PAGE
+  SAVED_ANSWER
+  MEMORY
+  KNOWLEDGE_GRAPH
+  GENERIC_FALLBACK
+}
+
+enum SuggestionFeedbackType {
+  USEFUL
+  NOT_USEFUL
+  TOO_LONG
+  TOO_GENERIC
+  WRONG_CONTEXT
+  SAVE_ANSWER
+}
+
+enum ExportFormat {
+  PDF
+  MARKDOWN
+  JSON
+  CSV
+}
+
+enum ExportStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model User {
+  id                     String                 @id @default(cuid())
+  email                  String                 @unique
+  name                   String?
+  avatarUrl              String?
+  password               String?
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
+  workspaces             Workspace[]
+  sessions               Session[]
+  uploadedDocuments      UploadedDocument[]
+  savedAnswers           SavedAnswer[]
+  memoryItems            MemoryItem[]
+  knowledgeGraphEntities KnowledgeGraphEntity[]
+  knowledgeGraphRelations KnowledgeGraphRelation[]
+  feedbackReports        FeedbackReport[]
+  retrievalLogs          RetrievalLog[]
+  ragTestCases           RagTestCase[]
+  ragTestResults         RagTestResult[]
+  exportJobs             ExportJob[]
+
+  @@index([email])
+}
+
+model Workspace {
+  id                     String                 @id @default(cuid())
+  userId                 String
+  name                   String
+  description            String?
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
+  user                   User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions               Session[]
+  uploadedDocuments      UploadedDocument[]
+  savedAnswers           SavedAnswer[]
+  memoryItems            MemoryItem[]
+  knowledgeGraphEntities KnowledgeGraphEntity[]
+  knowledgeGraphRelations KnowledgeGraphRelation[]
+
+  @@index([userId])
+}
+
+model Session {
+  id                    String         @id @default(cuid())
+  userId                String
+  workspaceId           String
+  title                 String?
+  description           String?
+  goal                  String?
+  status                SessionStatus  @default(IDLE)
+  durationSeconds       Int?
+  startedAt             DateTime?
+  endedAt               DateTime?
+  fullTranscript        String         @default("") @db.Text
+  transcriptCount       Int            @default(0)
+  suggestionCount       Int            @default(0)
+  currentStateJson      Json?
+  notesJson             Json?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+  user                  User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace             Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transcriptChunks      TranscriptChunk[]
+  suggestions           Suggestion[]
+  importantMoments      ImportantMoment[]
+  actionItems           ActionItem[]
+  meetingSummary        MeetingSummary?
+  retrievalLogs         RetrievalLog[]
+  feedbackReports       FeedbackReport[]
+  exportJobs            ExportJob[]
+
+  @@index([userId])
+  @@index([workspaceId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model TranscriptChunk {
+  id                    String              @id @default(cuid())
+  sessionId             String
+  text                  String              @db.Text
+  normalizedText        String?             @db.Text
+  interim               Boolean             @default(false)
+  speaker               String?
+  confidence            Float?
+  startTimeMs           Int?
+  endTimeMs             Int?
+  lowConfidenceWarning  Boolean             @default(false)
+  injectionDetected     Boolean             @default(false)
+  injectionFlagsJson    Json?
+  createdAt             DateTime            @default(now())
+  session               Session             @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  embeddings            EmbeddingRecord[]
+  suggestionSources     SuggestionSource[]
+
+  @@index([sessionId])
+  @@index([createdAt])
+}
+
+model UploadedDocument {
+  id                    String              @id @default(cuid())
+  userId                String
+  workspaceId           String?
+  title                 String
+  fileName              String
+  contentType           String
+  fileSize              Int
+  sourceType            DocumentSourceType  @default(USER_UPLOAD)
+  rawText               String              @default("") @db.Text
+  cleanedText           String?             @db.Text
+  docType               String?
+  processingStatus      String              @default("pending")
+  indexedPageCount      Int                 @default(0)
+  embeddingStatus       String              @default("pending")
+  injectionDetected     Boolean             @default(false)
+  injectionFlagsJson    Json?
+  metadataJson          Json?
+  uploadedAt            DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  user                  User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace             Workspace?          @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  chunks                DocumentChunk[]
+
+  @@index([userId])
+  @@index([workspaceId])
+  @@index([docType])
+  @@index([sourceType])
+}
+
+model DocumentChunk {
+  id                    String              @id @default(cuid())
+  documentId            String
+  chunkIndex            Int
+  title                 String?
+  text                  String              @db.Text
+  keywordText           String              @default("") @db.Text
+  metadataJson          Json?
+  sourcePageLabel       String?
+  injectionDetected     Boolean             @default(false)
+  createdAt             DateTime            @default(now())
+  document              UploadedDocument    @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  embeddings            EmbeddingRecord[]
+  suggestionSources     SuggestionSource[]
+
+  @@unique([documentId, chunkIndex])
+  @@index([documentId])
+}
+
+model RagSourceFile {
+  id                    String              @id @default(cuid())
+  fileName              String              @unique
+  title                 String
+  product               String
+  version               String?
+  sourcePath            String?
+  checksum              String?
+  createdDate           DateTime?
+  totalPages            Int                 @default(0)
+  ingestionStatus       String              @default("pending")
+  missingMetadataCount  Int                 @default(0)
+  duplicatePageCount    Int                 @default(0)
+  embeddedCount         Int                 @default(0)
+  failedPageCount       Int                 @default(0)
+  processedAt           DateTime?
+  metadataJson          Json?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  pages                 RagPage[]
+  ragTestCases          RagTestCase[]
+
+  @@index([processedAt])
+}
+
+model RagPage {
+  id                    String              @id @default(cuid())
+  sourceFileId          String
+  pageKey               String              @unique
+  pageId                String
+  pageOrder             Int
+  title                 String
+  domain                String
+  intent                String
+  retrievalTagsJson     Json
+  product               String
+  freshnessDate         DateTime?
+  chunkPriority         String?
+  canonicalKnowledge    String              @db.Text
+  structuredFieldsJson  Json
+  retrievalExamplesJson Json
+  guardrailsJson        Json
+  rawMarkdown           String              @db.Text
+  keywordText           String              @default("") @db.Text
+  bodyText              String              @default("") @db.Text
+  metadataJson          Json?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  sourceFile            RagSourceFile       @relation(fields: [sourceFileId], references: [id], onDelete: Cascade)
+  embeddings            EmbeddingRecord[]
+  suggestionSources     SuggestionSource[]
+
+  @@index([sourceFileId])
+  @@index([pageId])
+  @@index([pageOrder])
+  @@index([domain])
+  @@index([intent])
+}
+
+model EmbeddingRecord {
+  id                    String                @id @default(cuid())
+  provider              String
+  model                 String
+  dimensions            Int
+  vectorJson            Json
+  keywordText           String?               @db.Text
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+  ragPageId             String?
+  documentChunkId       String?
+  transcriptChunkId     String?
+  savedAnswerId         String?
+  memoryItemId          String?
+  knowledgeGraphEntityId String?
+  ragPage               RagPage?              @relation(fields: [ragPageId], references: [id], onDelete: Cascade)
+  documentChunk         DocumentChunk?        @relation(fields: [documentChunkId], references: [id], onDelete: Cascade)
+  transcriptChunk       TranscriptChunk?      @relation(fields: [transcriptChunkId], references: [id], onDelete: Cascade)
+  savedAnswer           SavedAnswer?          @relation(fields: [savedAnswerId], references: [id], onDelete: Cascade)
+  memoryItem            MemoryItem?           @relation(fields: [memoryItemId], references: [id], onDelete: Cascade)
+  knowledgeGraphEntity  KnowledgeGraphEntity? @relation(fields: [knowledgeGraphEntityId], references: [id], onDelete: Cascade)
+
+  @@index([ragPageId])
+  @@index([documentChunkId])
+  @@index([transcriptChunkId])
+  @@index([savedAnswerId])
+  @@index([memoryItemId])
+  @@index([knowledgeGraphEntityId])
+}
+
+model RetrievalLog {
+  id                    String              @id @default(cuid())
+  userId                String?
+  sessionId             String?
+  queryText             String              @db.Text
+  queryType             String
+  filtersJson           Json?
+  resultsJson           Json?
+  latencyMs             Int?
+  totalSources          Int                 @default(0)
+  vectorStatus          String?
+  keywordStatus         String?
+  rerankStatus          String?
+  injectionFlagsJson    Json?
+  createdAt             DateTime            @default(now())
+  user                  User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
+  session               Session?            @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([sessionId])
+  @@index([createdAt])
+}
+
+model Suggestion {
+  id                    String                @id @default(cuid())
+  sessionId             String
+  currentMoment         String                @db.Text
+  suggestedDirection    String                @db.Text
+  talkingPointsJson     Json
+  examplePhrase         String                @db.Text
+  smartFollowUp         String                @db.Text
+  careful               String?               @db.Text
+  confidence            Int                   @default(0)
+  qualityScore          Float?
+  transcriptWindowText  String?               @db.Text
+  transcriptWindowJson  Json?
+  retrievedContextJson  Json?
+  conversationStateJson Json?
+  regenerationCount     Int                   @default(0)
+  usedGenericFallback   Boolean               @default(false)
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+  session               Session               @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  feedbackItems         SuggestionFeedback[]
+  quality               SuggestionQualityScore?
+  sources               SuggestionSource[]
+
+  @@index([sessionId])
+  @@index([createdAt])
+}
+
+model SuggestionFeedback {
+  id                    String                 @id @default(cuid())
+  suggestionId          String
+  type                  SuggestionFeedbackType
+  notes                 String?                @db.Text
+  createdAt             DateTime               @default(now())
+  suggestion            Suggestion             @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
+
+  @@index([suggestionId])
+  @@index([type])
+}
+
+model SuggestionQualityScore {
+  id                    String      @id @default(cuid())
+  suggestionId          String      @unique
+  relevance             Float
+  grounding             Float
+  clarity               Float
+  conciseness           Float
+  speakability          Float
+  usefulness            Float
+  safety                Float
+  sourceAccuracy        Float
+  confidenceCalibration Float
+  totalScore            Float
+  createdAt             DateTime    @default(now())
+  suggestion            Suggestion  @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
+}
+
+model SuggestionSource {
+  id                    String              @id @default(cuid())
+  suggestionId          String
+  sourceType            RetrievalSourceType
+  title                 String
+  excerpt               String              @db.Text
+  relevanceScore        Float
+  sourceOrder           Int                 @default(0)
+  timestampMs           Int?
+  ragPageId             String?
+  transcriptChunkId     String?
+  documentChunkId       String?
+  savedAnswerId         String?
+  memoryItemId          String?
+  knowledgeGraphEntityId String?
+  createdAt             DateTime            @default(now())
+  suggestion            Suggestion          @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
+  ragPage               RagPage?            @relation(fields: [ragPageId], references: [id], onDelete: SetNull)
+  transcriptChunk       TranscriptChunk?    @relation(fields: [transcriptChunkId], references: [id], onDelete: SetNull)
+  documentChunk         DocumentChunk?      @relation(fields: [documentChunkId], references: [id], onDelete: SetNull)
+  savedAnswer           SavedAnswer?        @relation(fields: [savedAnswerId], references: [id], onDelete: SetNull)
+  memoryItem            MemoryItem?         @relation(fields: [memoryItemId], references: [id], onDelete: SetNull)
+  knowledgeGraphEntity  KnowledgeGraphEntity? @relation(fields: [knowledgeGraphEntityId], references: [id], onDelete: SetNull)
+
+  @@index([suggestionId])
+  @@index([sourceType])
+}
+
+model ImportantMoment {
+  id                    String      @id @default(cuid())
+  sessionId             String
+  text                  String      @db.Text
+  type                  String
+  timestampSeconds      Int
+  createdAt             DateTime    @default(now())
+  session               Session     @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([type])
+}
+
+model ActionItem {
+  id                    String      @id @default(cuid())
+  sessionId             String
+  title                 String
+  description           String?     @db.Text
+  owner                 String?
+  priority              String      @default("medium")
+  status                String      @default("pending")
+  dueDate               DateTime?
+  transcriptSource      String?     @db.Text
+  suggestedFollowUp     String?     @db.Text
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+  session               Session     @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([status])
+  @@index([priority])
+}
+
+model MeetingSummary {
+  id                    String      @id @default(cuid())
+  sessionId             String      @unique
+  summary               String      @db.Text
+  keyMomentsJson        Json
+  questionsAskedJson    Json
+  strongMomentsJson     Json
+  weakMomentsJson       Json
+  missedOpportunitiesJson Json
+  decisionsJson         Json
+  actionItemsJson       Json
+  followUpEmail         String?     @db.Text
+  followUpWhatsapp      String?     @db.Text
+  followUpLinkedin      String?     @db.Text
+  suggestedAnswersJson  Json?
+  confidenceTrendJson   Json?
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+  session               Session     @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+}
+
+model SavedAnswer {
+  id                    String              @id @default(cuid())
+  userId                String
+  workspaceId           String?
+  title                 String
+  category              String
+  keywords              String              @db.Text
+  shortVersion          String              @db.Text
+  mediumVersion         String              @db.Text
+  detailedVersion       String              @db.Text
+  sourceJson            Json?
+  usageCount            Int                 @default(0)
+  lastUpdated           DateTime            @updatedAt
+  createdAt             DateTime            @default(now())
+  user                  User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace             Workspace?          @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  embeddings            EmbeddingRecord[]
+  suggestionSources     SuggestionSource[]
+
+  @@index([userId])
+  @@index([workspaceId])
+  @@index([category])
+}
+
+model MemoryItem {
+  id                    String              @id @default(cuid())
+  userId                String
+  workspaceId           String?
+  content               String              @db.Text
+  category              String
+  importance            Int                 @default(5)
+  relatedSessionsJson   Json?
+  sourceJson            Json?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  user                  User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace             Workspace?          @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  embeddings            EmbeddingRecord[]
+  suggestionSources     SuggestionSource[]
+
+  @@index([userId])
+  @@index([workspaceId])
+  @@index([category])
+}
+
+model KnowledgeGraphEntity {
+  id                    String                @id @default(cuid())
+  userId                String
+  workspaceId           String?
+  entityType            String
+  name                  String
+  canonicalName         String?
+  confidence            Float                 @default(0.5)
+  sourceJson            Json?
+  attributesJson        Json?
+  lastSeenAt            DateTime?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+  user                  User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace             Workspace?            @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  embeddings            EmbeddingRecord[]
+  outgoingRelations     KnowledgeGraphRelation[] @relation("KnowledgeGraphSource")
+  incomingRelations     KnowledgeGraphRelation[] @relation("KnowledgeGraphTarget")
+  suggestionSources     SuggestionSource[]
+
+  @@index([userId])
+  @@index([workspaceId])
+  @@index([entityType])
+  @@index([name])
+}
+
+model KnowledgeGraphRelation {
+  id                    String                @id @default(cuid())
+  userId                String
+  workspaceId           String?
+  sourceEntityId        String
+  targetEntityId        String
+  relationType          String
+  confidence            Float                 @default(0.5)
+  sourceJson            Json?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+  user                  User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace             Workspace?            @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  sourceEntity          KnowledgeGraphEntity  @relation("KnowledgeGraphSource", fields: [sourceEntityId], references: [id], onDelete: Cascade)
+  targetEntity          KnowledgeGraphEntity  @relation("KnowledgeGraphTarget", fields: [targetEntityId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([workspaceId])
+  @@index([sourceEntityId])
+  @@index([targetEntityId])
+}
+
+model FeedbackReport {
+  id                    String      @id @default(cuid())
+  userId                String?
+  sessionId             String?
+  description           String      @db.Text
+  category              String
+  rating                Int?
+  metadataJson          Json?
+  createdAt             DateTime    @default(now())
+  user                  User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  session               Session?    @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([sessionId])
+  @@index([category])
+}
+
+model RagTestCase {
+  id                    String        @id @default(cuid())
+  userId                String?
+  sourceFileId          String?
+  title                 String
+  query                 String        @db.Text
+  expectedPageKey       String
+  expectedPageId        String?
+  queryType             String        @default("rag_accuracy")
+  filtersJson           Json?
+  notes                 String?       @db.Text
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+  user                  User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  sourceFile            RagSourceFile? @relation(fields: [sourceFileId], references: [id], onDelete: SetNull)
+  results               RagTestResult[]
+
+  @@index([sourceFileId])
+}
+
+model RagTestResult {
+  id                    String      @id @default(cuid())
+  testCaseId            String
+  userId                String?
+  passed                Boolean
+  score                 Float
+  expectedPageKey       String
+  retrievedPagesJson    Json
+  failureReason         String?     @db.Text
+  suggestedFix          String?     @db.Text
+  latencyMs             Int?
+  metadataJson          Json?
+  runAt                 DateTime    @default(now())
+  testCase              RagTestCase @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
+  user                  User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([testCaseId])
+  @@index([runAt])
+}
+
+model ExportJob {
+  id                    String       @id @default(cuid())
+  userId                String
+  sessionId             String?
+  exportType            String
+  format                ExportFormat
+  status                ExportStatus @default(QUEUED)
+  payloadJson           Json?
+  filePath              String?
+  errorMessage          String?      @db.Text
+  startedAt             DateTime?
+  completedAt           DateTime?
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+  user                  User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session               Session?     @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([sessionId])
+  @@index([status])
+}

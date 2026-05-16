@@ -1,0 +1,10 @@
+node_modules/
+.next/
+.env
+.env.local
+.env.*.local
+dist/
+build/
+*.tsbuildinfo
+.tmp_rag_preview/
+AuraMeetAI_3_File_RAG_Pack_360_Pages.zip
